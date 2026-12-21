@@ -130,7 +130,7 @@ func InitializeServer(config *config.ServerConfig) {
 	}
 	for nvScanner.Version == "" {
 		time.Sleep(time.Second * 3)
-		_, err := pollMaxConcurrent()
+		_, _, err := pollMaxConcurrent()
 		if err != nil {
 			log.WithError(err).Error("failed to get the maximum scanner numbers")
 		}
@@ -309,14 +309,23 @@ func processQueue() {
 		scanRequestQueue.Lock()
 		if scanRequestQueue.Length() > 0 {
 			concurrentJobs.Lock()
-			availableScanners, err := pollMaxConcurrent()
+			availableScanners, usingCredits, err := pollMaxConcurrent()
 			if err != nil {
 				scanRequestQueue.Unlock()
 				concurrentJobs.Unlock()
 				log.WithFields(log.Fields{"error": err}).Error("Error retrieving available scanners")
 				continue
 			}
-			if uint32(concurrentJobs.GetNoLock()) <= availableScanners {
+			// AvailableScanCredits already excludes in-flight scans, so a positive
+			// value alone means a slot is free. MaxScanners is total capacity, so
+			// it must still be compared against jobs already dispatched here.
+			var canDispatch bool
+			if usingCredits {
+				canDispatch = availableScanners > 0
+			} else {
+				canDispatch = uint32(concurrentJobs.GetNoLock()) <= availableScanners
+			}
+			if canDispatch {
 				job := scanRequestQueue.Dequeue()
 				go processScanTask(job)
 				concurrentJobs.Increment()
@@ -476,20 +485,22 @@ func convertVulns(controllerVulns []*share.ScanVulnerability) []Vuln {
 	return translatedVulns
 }
 
-// pollMaxConcurrent returns the number of scan slots currently available across all scanners.
-// Prefers AvailableScanCredits (aggregate free slots, respects --max_scanner_tasks).
-// Falls back to MaxScanners for older controllers that never set AvailableScanCredits.
-func pollMaxConcurrent() (uint32, error) {
+// pollMaxConcurrent returns the number of scan slots and whether that count is
+// credit-based (already free, i.e. excludes in-flight scans) or legacy total
+// capacity. Prefers AvailableScanCredits (aggregate free slots, respects
+// --max_scanner_tasks). Falls back to MaxScanners for older controllers that
+// never set AvailableScanCredits.
+func pollMaxConcurrent() (availableScanners uint32, usingCredits bool, err error) {
 	client, err := GetControllerServiceClient(serverConfig.ControllerIP, serverConfig.ControllerPort)
 	if err != nil {
 		log.WithFields(log.Fields{"error": err}).Error("Error establishing grpc connection to controller")
-		return 0, err
+		return 0, false, err
 	}
 
 	scanners, err := client.GetScanners(context.Background(), &share.RPCVoid{})
 	if err != nil {
 		log.WithFields(log.Fields{"error": err}).Error("Error retrieving scanners from controller")
-		return 0, err
+		return 0, false, err
 	}
 	nvScanner.Version = scanners.ScannerVersion
 	log.WithFields(log.Fields{
@@ -501,9 +512,9 @@ func pollMaxConcurrent() (uint32, error) {
 	}).Debug("Scanners reported")
 
 	if scanners.AvailableScanCredits > 0 {
-		return scanners.AvailableScanCredits, nil
+		return scanners.AvailableScanCredits, true, nil
 	}
-	return scanners.MaxScanners, nil
+	return scanners.MaxScanners, false, nil
 }
 
 // generateExpirationTime generates the timestamp that entries should be deleted after when they aren't retrieved.

@@ -94,6 +94,13 @@ func (serverConfig *ServerConfig) LoadEnvironementVariables() error {
 		serverConfig.ScanLayers = b
 	}
 
+	return serverConfig.LoadPacingEnvironmentVariables()
+}
+
+// LoadPacingEnvironmentVariables sets the dequeue pacing fields from their env vars,
+// falling back to defaults. Called both from LoadEnvironementVariables (env-driven
+// startup) and directly when the controller address is supplied via CLI flags.
+func (serverConfig *ServerConfig) LoadPacingEnvironmentVariables() error {
 	serverConfig.DequeueInterval = 1.0
 	if v, ok := os.LookupEnv(EnvDequeueInterval); ok {
 		f, err := strconv.ParseFloat(v, 64)
