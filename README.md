@@ -2,6 +2,12 @@
 
 NeuVector vulnerability scan adapter for the SUSE NeuVector Container Security Platform.
 
+## Controller compatibility and scan concurrency
+
+To use free scan slots across all scanners, pair the registry adapter with a NeuVector controller build that includes [NeuVector #3111](https://github.com/neuvector/neuvector/pull/3111). For a NeuVector 5.7.1 deployment, verify that the controller build includes this change. No scanner upgrade is required for this feature.
+
+A controller with this change reports aggregate free slots as `AvailableScanCredits`. Without positive credits, the adapter falls back to its legacy `MaxScanners` gate. Older controllers, including 5.7.0, can still scan images, but the legacy gate may leave scanner slots unused.
+
 # Bugs & Issues
 Please submit bugs and issues to [neuvector/neuvector](//github.com/neuvector/neuvector/issues) with a title starting with `[SADP] `.
 

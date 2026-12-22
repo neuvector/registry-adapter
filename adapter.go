@@ -120,6 +120,10 @@ func main() {
 		serverConfig.Auth.AuthorizationType = config.AUTH_BASIC
 		serverConfig.Auth.UsernameVariable = config.EnvHarborAuthUsername
 		serverConfig.Auth.PasswordVariable = config.EnvHarborAuthPassword
+		if err := serverConfig.LoadPacingEnvironmentVariables(); err != nil {
+			log.WithFields(log.Fields{"error": err}).Error("Error retrieving pacing configuration")
+			return
+		}
 	} else {
 		err := serverConfig.LoadEnvironementVariables()
 		if err != nil {

@@ -34,14 +34,12 @@ const (
 	certFile         = "/etc/neuvector/certs/ssl-cert.pem"
 	keyFile          = "/etc/neuvector/certs/ssl-cert.key"
 
-	reportSuffixURL   = "/report"
-	dataCheckInterval = 1.0
+	reportSuffixURL = "/report"
 
-	rpcTimeout              = time.Minute * 20
-	expirationTime          = time.Minute * 25
-	pruneTime               = time.Minute * 60
-	reportCheckTime         = "10"
-	concurrentJobLimitDelay = time.Second * 5
+	rpcTimeout      = time.Minute * 20
+	expirationTime  = time.Minute * 25
+	pruneTime       = time.Minute * 60
+	reportCheckTime = "10"
 )
 
 var (
@@ -306,27 +304,29 @@ func scan(w http.ResponseWriter, req *http.Request) {
 // processQueue goes through the queue in first-in-first-out order if concurrent jobs are less than the maximum allowed jobs.
 func processQueue() {
 	for {
-		time.Sleep(time.Second * time.Duration(dataCheckInterval))
+		time.Sleep(time.Duration(serverConfig.DequeueInterval * float64(time.Second)))
 
 		scanRequestQueue.Lock()
 		if scanRequestQueue.Length() > 0 {
 			concurrentJobs.Lock()
-			availableScanners, err := pollMaxConcurrent()
+			scanners, err := pollMaxConcurrent()
 			if err != nil {
 				scanRequestQueue.Unlock()
 				concurrentJobs.Unlock()
 				log.WithFields(log.Fields{"error": err}).Error("Error retrieving available scanners")
 				continue
 			}
-			if uint32(concurrentJobs.GetNoLock()) <= availableScanners {
+			if canDispatch(scanners, concurrentJobs.GetNoLock()) {
 				job := scanRequestQueue.Dequeue()
 				go processScanTask(job)
 				concurrentJobs.Increment()
 				scanRequestQueue.Unlock()
 			} else {
 				scanRequestQueue.Unlock()
+				concurrentJobs.Unlock()
 				log.Debug("Concurrent job limit reached, waiting to resume")
-				time.Sleep(concurrentJobLimitDelay)
+				time.Sleep(serverConfig.GateRetryDelay)
+				continue
 			}
 			concurrentJobs.Unlock()
 		} else {
@@ -478,22 +478,35 @@ func convertVulns(controllerVulns []*share.ScanVulnerability) []Vuln {
 	return translatedVulns
 }
 
-// pollMaxConcurrent finds the max amount of available scanners by polling the controller.
-func pollMaxConcurrent() (uint32, error) {
+// canDispatch uses free scan credits when reported. A zero credit count is
+// indistinguishable from an omitted count, so keep the legacy comparison then.
+func canDispatch(scanners *share.GetScannersResponse, inFlight int) bool {
+	return scanners.AvailableScanCredits > 0 || uint32(inFlight) <= scanners.MaxScanners
+}
+
+// pollMaxConcurrent fetches scanner capacity information and refreshes the scanner version.
+func pollMaxConcurrent() (*share.GetScannersResponse, error) {
 	client, err := GetControllerServiceClient(serverConfig.ControllerIP, serverConfig.ControllerPort)
 	if err != nil {
 		log.WithFields(log.Fields{"error": err}).Error("Error establishing grpc connection to controller")
-		return 0, err
+		return nil, err
 	}
 
 	scanners, err := client.GetScanners(context.Background(), &share.RPCVoid{})
 	if err != nil {
 		log.WithFields(log.Fields{"error": err}).Error("Error retrieving scanners from controller")
-		return 0, err
+		return nil, err
 	}
 	nvScanner.Version = scanners.ScannerVersion
-	log.WithFields(log.Fields{"scanners": scanners.Scanners, "idle scanners": scanners.IdleScanners, "max scanners available": scanners.MaxScanners, "scanner version": nvScanner.Version}).Debug("Scanners reported")
-	return scanners.MaxScanners, nil
+	log.WithFields(log.Fields{
+		"scanners":          scanners.Scanners,
+		"idle scanners":     scanners.IdleScanners,
+		"max scanners":      scanners.MaxScanners,
+		"available_credits": scanners.AvailableScanCredits,
+		"scanner version":   nvScanner.Version,
+	}).Debug("Scanners reported")
+
+	return scanners, nil
 }
 
 // generateExpirationTime generates the timestamp that entries should be deleted after when they aren't retrieved.

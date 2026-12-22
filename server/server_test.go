@@ -9,6 +9,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCanDispatch(t *testing.T) {
+	tests := []struct {
+		name        string
+		credits     uint32
+		maxScanners uint32
+		inFlight    int
+		want        bool
+	}{
+		{"free credits are not reduced by in-flight jobs", 1, 0, 31, true},
+		{"legacy comparison allows equality", 0, 2, 2, true},
+		{"legacy comparison blocks above the limit", 0, 2, 3, false},
+		{"legacy comparison allows the first job at zero", 0, 0, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scanners := &share.GetScannersResponse{AvailableScanCredits: tt.credits, MaxScanners: tt.maxScanners}
+			require.Equal(t, tt.want, canDispatch(scanners, tt.inFlight))
+		})
+	}
+}
+
 func TestMapFeedRatingToSeverity(t *testing.T) {
 	tests := []struct {
 		name       string
