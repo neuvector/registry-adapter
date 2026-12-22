@@ -332,8 +332,10 @@ func processQueue() {
 				scanRequestQueue.Unlock()
 			} else {
 				scanRequestQueue.Unlock()
+				concurrentJobs.Unlock()
 				log.Debug("Concurrent job limit reached, waiting to resume")
 				time.Sleep(serverConfig.GateRetryDelay)
+				continue
 			}
 			concurrentJobs.Unlock()
 		} else {
